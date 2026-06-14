@@ -502,15 +502,34 @@ async function renderPhotos(){
  });
 }
 
+// 画像を読み込む。iPhoneのHEICなどで<img>のデコードに失敗することがあるため、
+// 対応形式が広く高速な createImageBitmap を優先し、ダメなら<img>要素で読み込む。
+async function decodeImage(file){
+ if(window.createImageBitmap){
+  try{ return await createImageBitmap(file); }catch(_){ /* 次の手段へ */ }
+ }
+ return await new Promise((res,rej)=>{
+  const url=URL.createObjectURL(file);
+  const i=new Image();
+  i.onload=()=>res(i);
+  i.onerror=()=>{URL.revokeObjectURL(url);rej(new Error("画像をデコードできませんでした"));};
+  i.src=url;
+ });
+}
 // 画像を長辺PHOTO_LONG_SIDEにリサイズしてJPEG化
 async function compressImage(file){
- const img=await new Promise((res,rej)=>{const i=new Image();i.onload=()=>res(i);i.onerror=rej;i.src=URL.createObjectURL(file);});
- const ratio=Math.min(1,PHOTO_LONG_SIDE/Math.max(img.naturalWidth,img.naturalHeight));
- const w=Math.round(img.naturalWidth*ratio),h=Math.round(img.naturalHeight*ratio);
+ const img=await decodeImage(file);
+ const iw=img.naturalWidth||img.width, ih=img.naturalHeight||img.height;
+ if(!iw||!ih){ if(img.close)img.close(); throw new Error("画像サイズを取得できませんでした"); }
+ const ratio=Math.min(1,PHOTO_LONG_SIDE/Math.max(iw,ih));
+ const w=Math.round(iw*ratio),h=Math.round(ih*ratio);
  const c=document.createElement("canvas");c.width=w;c.height=h;
  c.getContext("2d").drawImage(img,0,0,w,h);
- URL.revokeObjectURL(img.src);
- return await new Promise(res=>c.toBlob(res,"image/jpeg",PHOTO_JPEG_QUALITY));
+ if(img.src)URL.revokeObjectURL(img.src);
+ if(img.close)img.close();
+ const blob=await new Promise(res=>c.toBlob(res,"image/jpeg",PHOTO_JPEG_QUALITY));
+ // 一部端末で toBlob が null を返すことがあるため、その場合は元ファイルをそのまま使う
+ return blob || file;
 }
 
 async function addPhotos(files){
@@ -522,15 +541,20 @@ async function addPhotos(files){
  const list=Array.from(files).slice(0,room);
  if(files.length>room)toast(`⚠ ${PHOTO_MAX}枚までのため、${list.length}枚だけ追加します`);
  else toast(`📸 ${list.length}枚を処理中…`);
- let added=0;
+ let added=0,failed=0;
  for(const f of list){
   try{
    const blob=await compressImage(f);
    const rec={id:`${phaseId}_${Date.now()}_${Math.random().toString(36).slice(2,8)}`,phase:phaseId,blob,at:Date.now(),name:f.name||"photo.jpg"};
    await photoAdd(rec);added++;
-  }catch(e){console.error("photo add fail",e);}
+  }catch(e){console.error("photo add fail",f&&f.name,e);failed++;}
  }
- toast(`✓ ${added}枚を追加しました`);renderPhotos();
+ // 結果を1つのトーストでまとめて表示（toastは上書き式のため）。失敗は無言にせず原因も案内する。
+ const msg=[];
+ if(added)msg.push(`✓ ${added}枚を追加しました`);
+ if(failed)msg.push(`⚠ ${failed}枚は読み込めませんでした。iPhoneは「設定→カメラ→フォーマット→互換性優先」にするか、📷撮影ボタンからお試しください`);
+ toast(msg.join("　/　")||"画像が選ばれませんでした");
+ renderPhotos();
 }
 
 async function renderQuestions(){const ph=PHASES[curPhase];qWrap.innerHTML="";
